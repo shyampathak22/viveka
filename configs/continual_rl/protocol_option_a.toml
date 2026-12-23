@@ -1,0 +1,43 @@
+# Phase 5B Option A: paired continual RL and inference-mismatch runs.
+domains = ["reverse-text", "alphabet-sort", "gsm8k"]
+split_seed = 42
+seq_len = 512
+completion = 128
+group_size = 8
+batch_size = 32
+eval_samples = 4
+anchor_examples = 64
+steps_per_task = 40
+lr = 1e-5
+aux_lr_ratio = 1.0
+mu = 10.0
+v_floor = 0.1
+scale_mode = "median"
+anchor_beta = 1e5
+probe_amp = "bf16"
+refresh_geo_tol = 0.05
+tau_mem = 0.05
+
+[counts]
+train = 256
+calibration = 32
+eval = 64
+
+[sha256]
+model = "f47f71177f32bcd101b7573ec9171e6a57f4f4d31148d38e382306f42996874b"
+config = "660db3b73d788119c04535e48cf9be5f55bc3100841a718637ae695b442f27dd"
+generation_config = "2325da0f15bb848e018c5ae071b7943332e9f871d6b60e2ed22ca97d4cb993d2"
+tokenizer = "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4"
+tokenizer_config = "7971dcf60600ceaabb40691d53402eafc8883bc897a9c94019290e889812fa81"
+fp32_masters = "37ce4d954309df4412e5d3a46228ba19c8c4638e8fcf8c68c87101bae12040d2"
+anchors = "1e1a2b437074b76ed4dbfc3899d7df0b4bc3bc73427903a5f21c27b129221d36"
+reverse-text = "2e3eb5efd4ee0d169e0a5bcfc9894c9c3d089bb29300b9f8f2019bdcc93c076f"
+alphabet-sort = "eae88a9a7120e8796d0640967f7f77289cee9c991617cf9f41f31235a3aabc8e"
+gsm8k = "cc2e875bc3a70121461ac3ee80b7e5361a436f2a27ac2608cd5abbe99b84656e"
+
+# Train + calibration only; the anchor digest covers 32 calibration LAMBADA passages.
+[calibration_sha256]
+anchors = "ab71313cbb8032a3428264dde6ae3a01f0381dcdd51495528df13db4dddade6f"
+reverse-text = "2d365931260f12ec35f427dac634307f64dcc9bcc55ed670b3a70630c3628005"
+alphabet-sort = "3c7fc4b67de52c99ba01a548392352145518a13a18cfd0b9dc3de16b8336670c"
+gsm8k = "fa4461f2242ca5cebacf85476a7801d194e746dcf040787f82dec0d1126d589b"

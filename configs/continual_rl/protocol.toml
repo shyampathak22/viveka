@@ -1,0 +1,30 @@
+# Phase 5B smoke protocol. Split seed and budgets are independent of training seed.
+domains = ["reverse-text", "alphabet-sort", "gsm8k"]
+split_seed = 42
+seq_len = 512
+completion = 128
+group_size = 4
+batch_size = 16
+eval_samples = 4
+anchor_examples = 16
+steps_per_task = 20
+lr = 1e-6
+aux_lr_ratio = 1.0
+mu = 10.0
+
+[counts]
+train = 256
+calibration = 16
+eval = 32
+
+[sha256]
+model = "f47f71177f32bcd101b7573ec9171e6a57f4f4d31148d38e382306f42996874b"
+config = "660db3b73d788119c04535e48cf9be5f55bc3100841a718637ae695b442f27dd"
+generation_config = "2325da0f15bb848e018c5ae071b7943332e9f871d6b60e2ed22ca97d4cb993d2"
+tokenizer = "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4"
+tokenizer_config = "7971dcf60600ceaabb40691d53402eafc8883bc897a9c94019290e889812fa81"
+fp32_masters = "37ce4d954309df4412e5d3a46228ba19c8c4638e8fcf8c68c87101bae12040d2"
+anchors = "a0c665fa50d213351a5c72e705bb5d20ae4980e4482881cd914a9fb122cc6377"
+reverse-text = "9983366c3941138188f033763dbbbeb269205e9b2ca56a2be6d4dcecdb9f14e9"
+alphabet-sort = "88fbff04862c888d1f9bf1bd6d771f5fc9ca079184558e8d9bf67639f08531e5"
+gsm8k = "ac12d8e0d1b39b242726faa057399dda47be14c664852b26742f1fb245f631f5"

@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "viveka"
+version = "0.1.0"
+description = "Viveka: A dual-metric optimizer for limiting predictive drift"
+readme = "README.md"
+requires-python = ">=3.11"
+license = {text = "MIT"}
+authors = [{name = "Shyam Pathak", email = "sjpathak22@outlook.com"}]
+dependencies = [
+    "torch>=2.4",
+    "transformers>=4.46",
+    "datasets>=3.0",
+    "numpy>=1.26",
+    "scipy>=1.13",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.0", "ruff>=0.6"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
+
+[tool.ruff.lint.per-file-ignores]
+# Launchers configure process settings and import paths before loading PyTorch.
+"scripts/*.py" = ["E402"]

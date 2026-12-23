@@ -1,0 +1,79 @@
+# The driver fills in model, output, resume, taskset, seeds and optimizer settings.
+mode = "rl"
+dashboard = false
+
+[deployment]
+num_infer_gpus = 1
+num_train_gpus = 1
+
+[ckpt]
+keep_last = 2
+
+[weight_broadcast]
+type = "filesystem"
+timeout = 120
+
+[orchestrator]
+max_staleness = 0
+strict_staleness = false
+
+[orchestrator.concurrency]
+initial_inflight = 8
+min_inflight = 8
+max_inflight = 8
+
+[orchestrator.renderer]
+name = "qwen3"
+enable_thinking = false
+
+[orchestrator.train.algo]
+type = "grpo"
+
+[orchestrator.train.sampling]
+temperature = 1.0
+top_p = 1.0
+extra_body = { min_p = 0.0, top_k = -1 }
+
+[[orchestrator.train.source]]
+env.taskset.id = "continual-tasks"
+env.agent.harness.id = "null"
+env.agent.runtime.type = "subprocess"
+curriculum.sampler.type = "standard"
+
+[trainer]
+warmup = false
+
+[trainer.model]
+offload = "none"
+compile = "None"
+optimization_dtype = "float32"
+reduce_dtype = "float32"
+attn = "flash_attention_2"
+fusions.enabled = []
+
+[trainer.model.ac]
+mode = "full"
+
+[trainer.scheduler]
+type = "constant"
+
+[trainer.optim]
+type = "clean_single_rank"
+weight_decay = 0.0
+max_norm = 1.0
+park_basis_on_cpu = true
+probe_batch_size = 1
+probe_rows = 16
+probe_len = 128
+probe_ctx_len = 16
+fisher_mode = "evolving"
+
+[inference.vllm]
+tensor_parallel_size = 1
+data_parallel_size = 1
+max_num_seqs = 8
+gpu_memory_utilization = 0.65
+enforce_eager = true
+generation_config = "vllm"
+tool_call_parser = "None"
+reasoning_parser = "None"

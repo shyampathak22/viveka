@@ -1,0 +1,327 @@
+diff --git a/packages/prime-rl-configs/src/prime_rl/configs/components/trainer/__init__.py b/packages/prime-rl-configs/src/prime_rl/configs/components/trainer/__init__.py
+index 49c472f..3f15573 100644
+--- a/packages/prime-rl-configs/src/prime_rl/configs/components/trainer/__init__.py
++++ b/packages/prime-rl-configs/src/prime_rl/configs/components/trainer/__init__.py
+@@ -13,6 +13,7 @@ from prime_rl.configs.components.trainer.data import DataLoaderConfig
+ from prime_rl.configs.components.trainer.loss import IPOLossConfig, LossConfig
+ from prime_rl.configs.components.trainer.model import FROZEN_ENGRAM_MODELEXPRESS_ERROR, rl_micro_batch_multiple
+ from prime_rl.configs.components.trainer.moe import mega_moe_max_tokens_per_rank
++from prime_rl.configs.components.trainer.optim import AdamWConfig, RLOptimizerConfig
+ 
+ 
+ class TrainerSection(BaseTrainerConfig):
+@@ -23,6 +24,8 @@ class TrainerSection(BaseTrainerConfig):
+     # RL optimizes the reward objective, not a fixed dataset; L2 decay toward zero fights it.
+     auto_weight_decay = 0.0
+ 
++    optim: RLOptimizerConfig = AdamWConfig()
++
+     data: DataLoaderConfig = DataLoaderConfig()
+     """How the trainer loads the micro batches of each step."""
+ 
+diff --git a/packages/prime-rl-configs/src/prime_rl/configs/components/trainer/optim.py b/packages/prime-rl-configs/src/prime_rl/configs/components/trainer/optim.py
+index f1dd50a..4d23675 100644
+--- a/packages/prime-rl-configs/src/prime_rl/configs/components/trainer/optim.py
++++ b/packages/prime-rl-configs/src/prime_rl/configs/components/trainer/optim.py
+@@ -148,4 +148,36 @@ class SignSGDConfig(BaseOptimizerConfig):
+     type: Literal["sign_sgd"] = "sign_sgd"
+ 
+ 
+-OptimizerConfig: TypeAlias = Annotated[AdamWConfig | MuonConfig | SignSGDConfig, Field(discriminator="type")]
++class CleanSingleRankConfig(BaseOptimizerConfig):
++    """Clean all-parameter optimizers on one RL trainer rank."""
++
++    type: Literal["clean_single_rank"] = "clean_single_rank"
++    method: Literal["adamw", "muon", "soap", "anchor", "viveka"]
++    weight_decay: float = Field(0.0, ge=0)
++    aux_lr_ratio: float = Field(1.0, gt=0)
++    seed: int = 0
++    mu: float = Field(10.0, ge=0)
++    v_floor: float | None = Field(None, ge=0)
++    tau_mem: float = Field(0.05, gt=0)
++    refresh_geo_tol: float = Field(0.05, gt=0)
++    scale_mode: Literal["mean", "median"] = "mean"
++    probe_rows: int = Field(16, gt=0)
++    probe_len: int = Field(128, gt=0)
++    probe_ctx_len: int = Field(16, gt=0)
++    probe_batch_size: int = Field(1, gt=0)
++    probe_amp: Literal["bf16", "fp32"] | None = None
++    park_basis_on_cpu: bool = True
++    fisher_mode: Literal["evolving", "fixed", "accumulated"] = "evolving"
++    anchor_beta: float = Field(1.0, ge=0)
++    ref_kl_beta: float = Field(0.0, ge=0)
++    refresh_source: Literal["self_probe", "rollout"] = "self_probe"
++    rollout_boundary: Literal["start", "end"] = "start"
++    boundary_beta: float | None = Field(None, ge=0, lt=1)
++    steps_per_task: int | None = Field(None, gt=0)
++    protocol_hash: str = ""
++    initial_hash: str = ""
++
++
++NativeOptimizer: TypeAlias = AdamWConfig | MuonConfig | SignSGDConfig
++OptimizerConfig: TypeAlias = Annotated[NativeOptimizer, Field(discriminator="type")]
++RLOptimizerConfig: TypeAlias = Annotated[NativeOptimizer | CleanSingleRankConfig, Field(discriminator="type")]
+diff --git a/src/prime_rl/trainer/ckpt.py b/src/prime_rl/trainer/ckpt.py
+index c7fd823..56b71e3 100644
+--- a/src/prime_rl/trainer/ckpt.py
++++ b/src/prime_rl/trainer/ckpt.py
+@@ -709,6 +709,7 @@ class CheckpointManager:
+         self.config = config
+         self.model_files = model_files
+         self.skip_optimizer = config.skip_optimizer
++        self.save_sidecar: Callable[[Path, int], None] | None = None
+         self.ckpt_dir = get_ckpt_dir(output_dir)
+         self.logger = get_logger()
+         self.world = get_world()
+@@ -931,13 +932,20 @@ class CheckpointManager:
+         self.logger.debug(f"Saving training checkpoint to {path}")
+         start_time = time.perf_counter()
+ 
+-        app_state = AppState(model, optimizers, progress)
++        if self.save_sidecar is not None:
++            if self.config.async_save or self.remote is not None:
++                raise ValueError("An optimizer sidecar requires synchronous local checkpoints")
++            if (path / METADATA_FILE).exists():
++                raise FileExistsError(f"Refusing to replace a committed sidecar checkpoint: {path}")
++        app_state = AppState(model, optimizers, progress, optimizer_state=self.save_sidecar is None)
+         # A copy, so a background write holds this step's position of the local dataloader
+         dataloader_state = copy.deepcopy(dataloader.state_dict()) if dataloader is not None else None
+         self._build_mapping(model)
+ 
+         if not self.config.async_save:
+             self._write_files(path, dataloader_state, get_dcp_group(), stale_remote)
++            if self.save_sidecar is not None:
++                self.save_sidecar(path, progress.step)
+             dcp_save({"app": app_state}, storage_writer=CheckpointWriter(path), process_group=get_dcp_group())
+             self.logger.debug(f"Saved training checkpoint in {format_time(time.perf_counter() - start_time)}")
+             return None
+diff --git a/src/prime_rl/trainer/rl/train.py b/src/prime_rl/trainer/rl/train.py
+index 3e3e546..15e2c4f 100644
+--- a/src/prime_rl/trainer/rl/train.py
++++ b/src/prime_rl/trainer/rl/train.py
+@@ -106,6 +106,7 @@ from prime_rl.utils.worker_pool import WorkerPool
+ from prime_rl.configs.blocks.ckpt import ckpt_output_dir
+ from prime_rl.utils.pathing import (
+     get_ckpt_dir,
++    is_complete_rl_ckpt,
+     resolve_latest_ckpt_step,
+     resolve_latest_trainer_ckpt_step,
+     write_resolved_config,
+@@ -138,6 +139,34 @@ def sparse_head_backward(micro_batch: TensorMicroBatch, cp_rank: int = 0, cp_siz
+     return bool(replay[rl_tokens[start:end]].all())
+ 
+ 
++def _ref_packed_logprobs(ref_model, input_ids, temperatures, sequence_lengths, pad_token_id, logprob_pad):
++    """Score independent sequences in separate HF batch rows, then restore PrimeRL's packed order."""
++    sequences = input_ids[0].split(sequence_lengths)
++    temps = temperatures[0].split(sequence_lengths)
++    padded_ids = torch.nn.utils.rnn.pad_sequence(sequences, batch_first=True, padding_value=pad_token_id or 0)
++    positions = torch.arange(padded_ids.size(1), device=input_ids.device)
++    attention_mask = positions[None, :] < input_ids.new_tensor(sequence_lengths)[:, None]
++    logits = ref_model(input_ids=padded_ids, attention_mask=attention_mask, use_cache=False).logits
++
++    # Leave each first token at the uniform prior; never predict across a sequence boundary.
++    logprobs = temperatures.new_full(input_ids.shape, logprob_pad, dtype=torch.float32)
++    targets = logprobs.split(sequence_lengths, dim=1)
++    for i, (ids, temp, scores) in enumerate(zip(sequences, temps, targets, strict=True)):
++        if ids.numel() <= 1:
++            continue
++        scaled = logits[i, : ids.numel() - 1].float() / temp[:-1, None]
++        scores[:, 1:] = selective_log_softmax(scaled.unsqueeze(0), ids[None, 1:])
++    return logprobs
++
++
++def _reference_kl_loss(trainer_logprobs, ref_logprobs, loss_mask, rl_weights, beta, rl_scale):
++    """Schulman's k3 on the same tokens and global scale as the RL objective."""
++    kl_mask = loss_mask if rl_weights is None else loss_mask & (rl_weights != 0)
++    log_ratio = (ref_logprobs - trainer_logprobs).clamp(-20.0, 20.0)
++    k3_kl = torch.expm1(log_ratio) - log_ratio
++    return beta * k3_kl[kl_mask].sum() / rl_scale, k3_kl, kl_mask
++
++
+ class ForwardBackwardResult(NamedTuple):
+     tensor_stats: TensorStats
+     routing_stats: list[torch.Tensor]
+@@ -193,6 +222,23 @@ def train(config: TrainerConfig):
+                 orchestrator_ckpt_dir = None if config.data.fake else ckpt_dir
+                 checkpoint_step = resolve_latest_ckpt_step(ckpt_dir, orchestrator_ckpt_dir)
+ 
++    if config.optim.type == "clean_single_rank":
++        m = config.model
++        if world.world_size != 1 or m.cp != 1 or m.dp_replicate != 1 or m.ep not in (1, "auto"):
++            raise ValueError("clean_single_rank requires one trainer rank and CP/DP/EP of one")
++        if m.lora or m.quantization or m.vlm or m.fusions.enabled or m.compile or m.offload != "none" or config.warmup:
++            raise ValueError("Disable LoRA, quantization, VLM, fusions, compile, optimizer offload and warmup")
++        if m.optimization_dtype != "float32" or m.reduce_dtype != "float32":
++            raise ValueError("clean_single_rank requires FP32 masters and reductions")
++        if config.ckpt and (config.ckpt.remote or config.ckpt.async_save or config.ckpt.skip_optimizer):
++            raise ValueError("clean_single_rank requires synchronous local checkpoints with optimizer state")
++        if config.resume is not None and (
++            config.resume.dir is not None
++            or checkpoint_step is None
++            or (not config.data.fake and not is_complete_rl_ckpt(ckpt_dir, ckpt_dir, checkpoint_step))
++        ):
++            raise ValueError("Resume requires a completed checkpoint of this local RL run")
++
+     # Set precision
+     setup_moe_comm_env(config.model)
+     setup_torch_distributed(
+@@ -296,18 +342,52 @@ def train(config: TrainerConfig):
+     # Set up the optimizer
+     logger.info(f"Initializing optimizer ({config.optim})")
+     t0 = time.perf_counter()
+-    optimizer, gradient_manager = setup_optimizer(
+-        config.optim,
+-        list(model.named_parameters()),
+-        parallel_dims,
+-        offload=config.model.offload,
+-        model=model,
+-        full_offload_dtype_policy=(get_full_offload_dtype_policy(model) if config.model.offload == "full" else None),
+-    )
++    clean = None
++    if config.optim.type == "clean_single_rank":
++        from viveka.prime_rl_adapter import CleanRLOptimConfig, HFViewPolicyAdapter, master_digest
++
++        extra = {"type", "max_norm", "steps_per_task", "protocol_hash", "initial_hash"}
++        settings = CleanRLOptimConfig(**config.optim.model_dump(exclude=extra))
++        clean = HFViewPolicyAdapter(model, settings, hf_config=model_files.config)
++        logger.info(f"Clean optimizer groups: {clean.group_counts}")
++        optimizer, gradient_manager = clean.inner, None
++    else:
++        optimizer, gradient_manager = setup_optimizer(
++            config.optim,
++            list(model.named_parameters()),
++            parallel_dims,
++            offload=config.model.offload,
++            model=model,
++            full_offload_dtype_policy=(get_full_offload_dtype_policy(model) if config.model.offload == "full" else None),
++        )
+     logger.debug(f"Initialized optimizer in {format_time(time.perf_counter() - t0)}")
+ 
++    ref_model = None
++    if clean is not None and config.optim.ref_kl_beta > 0.0:
++        from transformers import AutoModelForCausalLM
++
++        # Original config.model.name, captured before any resume redirects: always Task 0.
++        ref_model = AutoModelForCausalLM.from_pretrained(
++            source_model_name, dtype=torch.bfloat16, local_files_only=True
++        ).to("cuda").eval().requires_grad_(False)
++
+     logger.info(f"Initializing scheduler ({config.scheduler})")
+     scheduler = setup_scheduler(optimizer, config.scheduler, config.max_steps, config.optim.lr, checkpoint_step)
++    if clean is not None:
++        clean.scheduler = scheduler
++        ckpt_manager.skip_optimizer = True  # DCP restores policy and progress only.
++
++        def sidecar_meta(step: int) -> dict:
++            return dict(
++                run=str(config.output_dir.resolve()), step=step, model=source_model_name,
++                max_norm=config.optim.max_norm, scheduler=config.scheduler.model_dump(),
++                max_steps=config.optim.steps_per_task or config.max_steps,
++                protocol_hash=config.optim.protocol_hash, initial_hash=config.optim.initial_hash,
++            )
++
++        ckpt_manager.save_sidecar = lambda path, step: clean.save_sidecar(
++            path / "clean_optim.pt", meta=sidecar_meta(step)
++        )
+ 
+     if parallel_dims.cp_enabled:
+         setup_context_parallel(model, config.model, parallel_dims)
+@@ -342,6 +422,33 @@ def train(config: TrainerConfig):
+     else:
+         logger.info("Starting from scratch")
+ 
++    if clean is not None and loading_from_ckpt_later:
++        clean.bind_masters_and_grads(model)
++        if checkpoint_step is not None:
++            clean.load_sidecar(
++                ckpt_manager.get_ckpt_path(checkpoint_step) / "clean_optim.pt",
++                expected_meta=sidecar_meta(checkpoint_step),
++            )
++    if clean is not None and (interval := config.optim.steps_per_task):
++        if config.scheduler.type != "constant" or not config.optim.protocol_hash or not config.ckpt:
++            raise ValueError("Continual runs require a fixed protocol, constant LR and checkpoints")
++        task, offset = divmod(progress.step - 1, interval)
++        if offset or config.max_steps != (task + 1) * interval or clean.task_index != max(0, task - 1):
++            raise ValueError("Expected the previous task's committed final checkpoint")
++        if not task and master_digest(clean.hf_view) != config.optim.initial_hash:
++            raise ValueError("The trainer's starting masters differ from the t=0 evaluation")
++        if sum(group["numel"] for group in clean.group_counts.values()) != 596_049_920:
++            raise ValueError("Expected 100% of the pinned Qwen3-0.6B parameters")
++        if not task:
++            import random
++
++            trainer_seed = config.optim.seed + 1  # Separate from the Fisher generator.
++            random.seed(trainer_seed)
++            np.random.seed(trainer_seed % 2**32)
++            torch.manual_seed(trainer_seed)
++        clean.start_task(model, task)
++        logger.info(f"Starting continual task {task} at step {progress.step}")
++
+     # Set up weight broadcast after the checkpoint load: the NCCL sender blocks until every inference
+     # engine joins, and the engines take longer to start than the load. Skip with fake data (no inference).
+     if config.data.fake:
+@@ -610,9 +717,8 @@ def train(config: TrainerConfig):
+ 
+             vocab_size = getattr(model.config, "vocab_size", None) or model.config.text_config.vocab_size
+             # This is not really necessary as the first token should be masked out, but we do it anyway to be sure
+-            out["logprobs"] = shift_tensor_right(
+-                out["logprobs"], pad_value=torch.log(torch.tensor(1.0 / vocab_size)).item()
+-            )
++            logprob_pad = torch.log(torch.tensor(1.0 / vocab_size)).item()
++            out["logprobs"] = shift_tensor_right(out["logprobs"], pad_value=logprob_pad)
+             out["entropy"] = shift_tensor_right(
+                 out["entropy"], pad_value=torch.log(torch.tensor(float(vocab_size))).item()
+             )
+@@ -641,6 +747,17 @@ def train(config: TrainerConfig):
+                 trainer_support_logprobs=trainer_support,
+             )
+ 
++            if ref_model is not None:
++                with torch.no_grad():
++                    base_logprobs = _ref_packed_logprobs(
++                        ref_model, input_ids, temperatures, sequence_lengths, tokenizer.pad_token_id, logprob_pad
++                    )
++                penalty, k3_kl, kl_mask = _reference_kl_loss(
++                    out["logprobs"], base_logprobs, loss_mask, rl_weights, config.optim.ref_kl_beta, rl_scale
++                )
++                loss = loss + penalty
++                tensor_stats.add("ref_kl", k3_kl, kl_mask, env_ids, env_names)
++
+             # Backward pass
+             if parallel_dims.dp_replicate_enabled and gradient_manager is None:
+                 # HSDP keeps the reduce-scattered gradients across micro batches and all-reduces them over the
+@@ -817,6 +934,7 @@ def train(config: TrainerConfig):
+         tensor_stats, routing_stats, step_local_num_tokens, step_local_flops, grad_scale = forward_backward(
+             micro_batches
+         )
++        probe_batch = micro_batches if clean is not None and clean.config.refresh_source == "rollout" else None
+         # Free this batch before the next one is received and converted
+         del micro_batches
+ 
+@@ -835,8 +953,12 @@ def train(config: TrainerConfig):
+         ckpt_manager.wait_for_staging()
+ 
+         # Update the model parameters
+-        optimizer.step()
+-        optimizer.zero_grad()
++        if clean is not None:
++            clean.step_with_policy(model, clean.probe_rng, micro_batches=probe_batch)
++            del probe_batch
++        else:
++            optimizer.step()
++            optimizer.zero_grad()
+ 
+         # Update learning rate scheduler
+         current_lr = optimizer.param_groups[0]["lr"]
+@@ -1008,6 +1130,10 @@ def train(config: TrainerConfig):
+         prof.export_chrome_trace(trace_file)
+         logger.info(f"Saved trace to {trace_file}")
+ 
++    # Consolidate finishing-task Fisher before writing the end-of-task checkpoint.
++    if clean is not None and not paused:
++        clean.finish_task(model)
++
+     # Write final checkpoint
+     if config.ckpt is not None or step_action is not None:
+         logger.info(f"Saving final checkpoint at step {progress.step}")
