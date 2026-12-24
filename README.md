@@ -1,12 +1,13 @@
 # विवेक (Viveka): A Dual-Metric Optimizer for Limiting Predictive Drift
 
-[![Paper PDF](https://img.shields.io/badge/Paper-viveka.pdf-14e0b8?style=flat-square)](viveka.pdf)
+[![Paper PDF](https://img.shields.io/badge/Paper-viveka.pdf-14e0b8?style=flat-square)](https://github.com/shyampathak22/viveka/releases/latest/download/viveka.pdf)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25584811.svg)](https://doi.org/10.5281/zenodo.25584811)
 [![Protocol](https://img.shields.io/badge/Protocol-PROTOCOL.md-64748b?style=flat-square)](PROTOCOL.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-38bdf8?style=flat-square)](LICENSE)
 
 **Viveka** (विवेक, Sanskrit for *discernment*) is a PyTorch optimizer for adapting a language model while limiting changes to its existing predictions. It updates **100% of trainable weights without a replay buffer** by separating task-gradient normalization from predictive damping in a model-sampled, all-parameter Fisher eigenbasis, with doubly-stochastic second-moment transport across basis refreshes.
 
-> **Paper:** [**विवेक (Viveka): A Dual-Metric Optimizer for Limiting Predictive Drift**](viveka.pdf) — Shyam Pathak (2026)
+> **Paper:** [**विवेक (Viveka): A Dual-Metric Optimizer for Limiting Predictive Drift**](https://github.com/shyampathak22/viveka/releases/latest/download/viveka.pdf) — Shyam Pathak (2026) · DOI: [10.5281/zenodo.25584811](https://doi.org/10.5281/zenodo.25584811)
 
 <p align="center">
   <img src="assets/continual_sft_survival.png" alt="Viveka 24-task continual SFT survival curve" width="100%" />
@@ -111,9 +112,11 @@ For pretraining, prepare the token mix with `prepare_mix.py`. Run `run_pretrain_
 
 ```bibtex
 @misc{pathak2026viveka,
-  author = {Pathak, Shyam},
-  title  = {{Viveka}: A Dual-Metric Optimizer for Limiting Predictive Drift},
-  year   = {2026},
-  url    = {https://github.com/shyampathak22/viveka}
+  author    = {Pathak, Shyam},
+  title     = {{Viveka}: A Dual-Metric Optimizer for Limiting Predictive Drift},
+  year      = {2026},
+  publisher = {Zenodo},
+  doi       = {10.5281/zenodo.25584811},
+  url       = {https://doi.org/10.5281/zenodo.25584811}
 }
 ```
